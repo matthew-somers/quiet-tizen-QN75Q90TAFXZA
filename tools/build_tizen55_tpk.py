@@ -286,7 +286,7 @@ def main():
 
     src = src.replace(
         "int page, selected, area=1, lastSource=14;",
-        "int page, selected, area=1, lastSource=16, currentVoice=-1, currentSpeaker=-1;\n bool isPaused=false;\n long openedAt=0;",
+        "int page, selected, area=1, lastSource=16, currentVoice=-1, currentSpeaker=-1;\n bool isPaused=false;\n long openedAt=0;\n Tizen.NUI.Timer idleTimer;",
     )
     src = src.replace(
         '[DllImport("libvconf.so.0")] static extern int vconf_get_int(string key,out int value);',
@@ -621,29 +621,47 @@ def main():
     )
     src = src.replace(
         'void SelectSource(int source){int r=connect_source(source);if(r<0){ShowError("Input could not be switched. Open Advanced settings to check the connection.");WriteState("source_failed:"+r);return;}lastSource=source;Launch("org.tizen.tv-viewer");}',
-        'bool CheckExternalCommand(){const string cf="/home/owner/share/tmp/sdk_tools/quiet-home-cmd.txt";try{if(File.Exists(cf)){string cmd=File.ReadAllText(cf).Trim();try{File.Delete(cf);}catch{}if(cmd.StartsWith("hdmi:")){SelectSource(int.Parse(cmd.Substring(5)));return true;}}}catch{}return false;}\n'
-        ' void CloseLauncher(){isPaused=true;int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur>=13&&cur<=16){lastSource=cur;WriteState("close_to_current_source:"+cur);Launch("org.tizen.tv-viewer");return;}SelectSource(lastSource);}\n'
-        ' void SelectSource(int source){int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur==source){lastSource=source;isPaused=true;WriteState("already_on_source:"+source);Launch("org.tizen.tv-viewer");return;}lastSource=source;isPaused=true;Launch("org.tizen.tv-viewer");int r=-1;try{r=connect_source(source);}catch(Exception ex){ShowError("HDMI switch error: "+ex.Message);WriteState("source_ex:"+ex.GetType().Name);return;}if(r<0){ShowError("Input could not be switched ("+r+").");WriteState("source_failed:"+r);return;}WriteState("switched_source:"+source);}',
+        'void StopIdleTimer(){if(idleTimer!=null)idleTimer.Stop();}\n'
+        ' void ResetIdleTimer(){if(idleTimer!=null){idleTimer.Stop();if(!isPaused&&page==0)idleTimer.Start();}}\n'
+        ' bool CheckExternalCommand(){const string cf="/home/owner/share/tmp/sdk_tools/quiet-home-cmd.txt";try{if(File.Exists(cf)){string cmd=File.ReadAllText(cf).Trim();try{File.Delete(cf);}catch{}if(cmd.StartsWith("hdmi:")){SelectSource(int.Parse(cmd.Substring(5)));return true;}}}catch{}return false;}\n'
+        ' void CloseLauncher(){isPaused=true;StopIdleTimer();int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur>=13&&cur<=16){lastSource=cur;WriteState("close_to_current_source:"+cur);Launch("org.tizen.tv-viewer");return;}SelectSource(lastSource);}\n'
+        ' void SelectSource(int source){int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur==source){lastSource=source;isPaused=true;StopIdleTimer();WriteState("already_on_source:"+source);Launch("org.tizen.tv-viewer");return;}lastSource=source;isPaused=true;StopIdleTimer();Launch("org.tizen.tv-viewer");int r=-1;try{r=connect_source(source);}catch(Exception ex){ShowError("HDMI switch error: "+ex.Message);WriteState("source_ex:"+ex.GetType().Name);return;}if(r<0){ShowError("Input could not be switched ("+r+").");WriteState("source_failed:"+r);return;}WriteState("switched_source:"+source);}',
     )
-    src = src.replace(
+    src = replace_required(
+        src,
         'clockTimer.Start();WriteState("created");',
-        'isPaused=false;openedAt=(long)Environment.TickCount;clockTimer.Start();WriteState("created");CheckExternalCommand();',
+        'isPaused=false;openedAt=(long)Environment.TickCount;clockTimer.Start();idleTimer=new Tizen.NUI.Timer(30000);idleTimer.Tick+=(s,e)=>{if(!isPaused&&page==0&&editing==""){WriteState("idle_timeout_close");CloseLauncher();}return false;};ResetIdleTimer();WriteState("created");CheckExternalCommand();',
+        "OnCreate() 30s idle auto-close timer",
     )
-    src = src.replace(
+    src = replace_required(
+        src,
         'protected override void OnPause(){base.OnPause();',
-        'protected override void OnPause(){base.OnPause();isPaused=true;',
+        'protected override void OnPause(){base.OnPause();isPaused=true;StopIdleTimer();',
+        "OnPause() stop idle timer",
     )
     src = replace_required(
         src,
         'protected override void OnResume(){base.OnResume();clockTimer?.Start();RefreshSource();if(tabs!=null&&page==2){RefreshSettings();UpdateFocus(false);}WriteState("resumed");}',
-        'protected override void OnResume(){base.OnResume();if(CheckExternalCommand())return;if(isPaused){isPaused=false;openedAt=(long)Environment.TickCount;}if(clockTimer!=null)clockTimer.Start();RefreshSource();if(tabs!=null&&(page==2||page==0)){RefreshSettings();UpdateFocus(false);}WriteState("resumed");}',
+        'protected override void OnResume(){base.OnResume();if(CheckExternalCommand())return;if(isPaused){isPaused=false;openedAt=(long)Environment.TickCount;}if(clockTimer!=null)clockTimer.Start();RefreshSource();if(tabs!=null&&(page==2||page==0)){RefreshSettings();UpdateFocus(false);}ResetIdleTimer();WriteState("resumed");}',
         "OnResume() page==0 refresh & redraw",
     )
     src = replace_required(
         src,
         'void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex();page=0;area=1;editing="";selected=SourceIndex();if(!unchanged)BuildPage();WriteState(activity);}}',
-        'void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex();page=0;area=1;editing="";selected=SourceIndex();if(!unchanged)BuildPage();else{RefreshSettings();UpdateFocus(false);}WriteState(activity);}}',
+        'void Home(string activity){clockTimer?.Start();RefreshSource();if(tabs!=null){bool unchanged=page==0&&area==1&&editing==""&&selected==SourceIndex();page=0;area=1;editing="";selected=SourceIndex();if(!unchanged)BuildPage();else{RefreshSettings();UpdateFocus(false);ResetIdleTimer();}WriteState(activity);}}',
         "Home() unchanged page==0 refresh & redraw",
+    )
+    src = replace_required(
+        src,
+        'buildMilliseconds=stopwatch.ElapsedMilliseconds;WriteState("page_ready");',
+        'ResetIdleTimer();buildMilliseconds=stopwatch.ElapsedMilliseconds;WriteState("page_ready");',
+        "BuildPage() sync idle timer to page==0",
+    )
+    src = replace_required(
+        src,
+        'if(e.Key==null||e.Key.State!=Key.StateType.Down)return;string k=e.Key.KeyPressedName;',
+        'if(e.Key==null||e.Key.State!=Key.StateType.Down)return;string k=e.Key.KeyPressedName;ResetIdleTimer();',
+        "OnKey() reset 30s idle timer on activity",
     )
     src = src.replace(
         'protected override void OnAppControlReceived(AppControlReceivedEventArgs e){base.OnAppControlReceived(e);string requested; if(e.ReceivedAppControl.ExtraData.TryGet("quiet_page",out requested)&&requested=="settings")OpenSettings("settings_request");else if(requested=="apps"){page=1;area=1;selected=0;BuildPage();}else Home("home_request");}',
@@ -689,6 +707,7 @@ def main():
  void Launch(string id,string menuItem=null)
  {
   isPaused=true;
+  StopIdleTimer();
   if(TryManagedLaunch(id,menuItem)){WriteState("launch:"+id+(menuItem==null?"":":"+menuItem)+":0");return;}
   if(id=="9Ur5IzDKqV.TizenYouTube"&&TryManagedLaunch("com.samsung.tv.cobalt-yt",menuItem)){WriteState("launch:com.samsung.tv.cobalt-yt:0");return;}
   IntPtr c;int r=-1;
