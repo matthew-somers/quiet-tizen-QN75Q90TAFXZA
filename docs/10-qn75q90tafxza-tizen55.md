@@ -92,9 +92,10 @@ By compiling five tiny 3 KB managed stub `.dll` assemblies into `bin/` and `lib/
 ### E. Voice Control Toggle Tile
 - Retains the 16 packages in the `voice` profile group and provides a **Voice Control** tile in the Home dock and Quick Settings that toggles `db/si_service/voice_recog_enable` and `db/multi-assistant/prelaunch_mode` via `libvconf.so.0` (`Voice on` / `Voice off`).
 
-### F. Home Button (`XF86Home`) Open & Close Toggle
+### F. Home Button (`XF86Home`) Open & Close Toggle & 30s Auto-Close
 - Pressing **Home** (`XF86Home`) while watching HDMI or another app opens Quiet Tizen.
-- Pressing **Home** (`XF86Home`) again while Quiet Tizen is already open (> 500 ms) closes Quiet Tizen back to the active HDMI input, matching the **Back** button.
+- Pressing **Home** (`XF86Home`) again while Quiet Tizen is already open (> 400 ms) closes Quiet Tizen back to the active HDMI input, matching the **Back** button.
+- A 30-second inactivity timer (`idleTimer`) automatically closes Quiet Tizen back to the active input when left idle on the main menu (`page == 0`), resetting on every key press and pausing when navigating to Apps/Settings or backgrounding.
 - **Preventing `tvctx-manager` Re-Launch After Close**:
   In `/opt/dbspace/.app-context.db`, the `XF86Home` and `XF86Display` rows in `key_filter` use:
   ```sql
@@ -106,12 +107,33 @@ By compiling five tiny 3 KB managed stub `.dll` assemblies into `bin/` and `lib/
   ```
   With `on_selector='~with-package:org.quiettizen.home'`, Tizen's global key router (`tvctx-manager`) launches `org.quiettizen.home` only when Quiet Tizen is **not** already the foreground window. When Quiet Tizen **is** in the foreground, `XF86Home` is delivered solely to `QuietHome.OnKey`, which closes Quiet Tizen without `tvctx-manager` immediately re-opening it.
 
-### G. Fix for Samsung Source-Switching Banner (`CSourceSwitchBanner`) Hang on Close
-- **Symptom**: Closing Quiet Tizen without changing the current HDMI input could leave Samsung's source-switching spinner (`CSourceSwitchBanner::t_Show` / `SHOW BANNER_FULLBG.`) hung on screen until the user switched to another input and back.
-- **Root Cause**: `org.tizen.tv-viewer` logs `"Ignore to hide when video window focus out"` inside `CSourceSwitchBanner::t_Hide`. Previously, pressing **Back** or **Home** called `SelectSource(lastSource)` $\rightarrow$ `connect_source(lastSource)` while Quiet Tizen still had window focus and while the hardware scaler was already on `lastSource`. Because no hardware port change was needed, `source-service` emitted the completion (`t_Hide`) event immediately—before `Launch("org.tizen.tv-viewer")` finished returning window focus to `tv-viewer`—causing `tv-viewer` to ignore `t_Hide` and leave the switching banner up indefinitely.
+### G. Clean Return to Active HDMI (`Window.Instance.Lower()`) & Non-Blocking Source Switching
+- **Symptoms**:
+  1. Closing Quiet Tizen without changing HDMI inputs could leave Samsung's source-switching spinner (`CSourceSwitchBanner::t_Show` / `SHOW BANNER_FULLBG.`) hung on screen (`org.tizen.tv-viewer` logs `"Ignore to hide when video window focus out"` inside `CSourceSwitchBanner::t_Hide`).
+  2. `memory/system/source_type` frequently reads `-1` when Quiet Tizen is open or when a PC HDMI port lacks a live signal lock (even though `memory/tvs/sourcetype` still reports `SOURCE_TYPE_HDMI4`). Checking only `memory/system/source_type` caused `CloseLauncher()` to fall through to `SelectSource(lastSource)` unnecessarily.
+  3. Scheduling deferred `connect_source` on a `Tizen.NUI.Timer` caused the callback to freeze whenever `OnPause()` suspended the NUI render loop right after lowering Quiet Tizen.
 - **Fix**:
-  1. Added `CloseLauncher()` for **Back**, **Exit**, and **Home** close actions: reads `vconf_get_int("memory/system/source_type", out cur)`. When the TV is already on an HDMI input (`13..16`), it skips `connect_source` completely and simply calls `Launch("org.tizen.tv-viewer")`.
-  2. Guarded `SelectSource(int source)`: if `cur == source` (selecting the HDMI card for the already-active input), it likewise skips `connect_source` and raises `org.tizen.tv-viewer`. When actually switching to a different input (`cur != source`), it calls `Launch("org.tizen.tv-viewer")` **before** `connect_source(source)` so `tv-viewer` already holds window focus when `t_Hide` arrives.
+  1. `CloseLauncher()` stops any pending switch timer, lowers Quiet Tizen directly via `Tizen.NUI.Window.Instance.Lower()` (revealing `org.tizen.tv-viewer` underneath without calling `connect_source` or re-sending an `AppControl` launch request to `tv-viewer`), and tracks `__TVCONTEXT_PREV_APP__` so closing from a non-`tv-viewer` app (e.g., YouTube) returns to that app cleanly.
+  2. `SelectSource(int source)` lowers Quiet Tizen immediately, skips `connect_source` when `cur == source` and returning to `org.tizen.tv-viewer`, and for actual input changes raises `org.tizen.tv-viewer` first and invokes `connect_source(source)` from a `System.Threading.Timer` (120 ms) that continues running across NUI `OnPause()`.
+
+### H. Remapped Streaming Remote Buttons → Direct HDMI Switching (`hotkeys-01`)
+- The remote's dedicated streaming buttons map to XKB key names in `/usr/share/X11/xkb/tizen_key_layout.txt`:
+  - **Samsung TV Plus**: `XF86KeyTVPlus` (keycode `560`) → **HDMI 1** (`quiet_hdmi:13`)
+  - **Prime Video**: `XF86Amazon` (keycode `221`) → **HDMI 2** (`quiet_hdmi:14`)
+  - **Netflix**: `XF86Netflix` (keycode `226`) → **HDMI 4** (`quiet_hdmi:16`)
+- Added three `override='true'`, `request='force-launch'` rows to `key_filter` in `/opt/dbspace/.app-context.db` (plus matching `OnKey` / `OnAppControlReceived` handling in `QuietHome`):
+  ```sql
+  INSERT INTO key_filter(appid, key, longpress, override, on_selector, request, target_selector, args)
+  VALUES
+    ('org.quiettizen.home', 'XF86KeyTVPlus', NULL, 'true', '', 'force-launch', 'package:org.quiettizen.home', 'quiet_hdmi:13'),
+    ('org.quiettizen.home', 'XF86Netflix',   NULL, 'true', '', 'force-launch', 'package:org.quiettizen.home', 'quiet_hdmi:16'),
+    ('org.quiettizen.home', 'XF86Amazon',    NULL, 'true', '', 'force-launch', 'package:org.quiettizen.home', 'quiet_hdmi:14');
+  ```
+- **Stopping `cp-app-handler` Races**: `tvctx-manager`'s built-in `cp-app-handler` also attempts to launch Netflix (`3201907018807`) and Prime Video (`3201910019365`) after processing `key_filter`. Disabling `org.tizen.netflix-app`, `org.tizen.primevideo`, `org.tizen.primevideo-dummy`, and `org.tizen.primevideo_companionapp` (`app_disable='true'` in `.pkgmgr_parser.db`, with fresh SQLite `.backup` and inverse `restore-hotkeys.sh` saved prior to mutation) prevents both apps from preloading or racing the HDMI switch after a full TV restart.
+
+### I. HDMI-CEC (`Anynet+`) & eARC Behavior Note
+- On `T-NKMAKUC-2743.0`, Samsung's `hdmicec.json` / `hdmicec-service` exposes only a single global **Anynet+ (HDMI-CEC)** switch (`db/menu/system/hdmicec/on_off`) with no per-port CEC disable or One-Touch Play ignore option.
+- If a CEC streaming device on HDMI 1 sends `<Active Source>` / One-Touch Play after switching to a non-CEC PC on HDMI 4, `hdmicec-service` switches the TV back to HDMI 1. To prevent focus stealing without disrupting HDMI 3 eARC audio control, disable HDMI-CEC on the HDMI 1 streaming device itself or insert a passive Pin 13 HDMI CEC-blocker adapter on HDMI 1.
 
 ---
 

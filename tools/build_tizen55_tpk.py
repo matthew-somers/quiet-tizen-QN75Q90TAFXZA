@@ -252,6 +252,11 @@ def main():
     # 2. Transform launcher/src/Home.cs for Tizen 5.5 QN75Q90TAFXZA
     src = (ROOT / "launcher" / "src" / "Home.cs").read_text(encoding="utf-8")
 
+    def replace_required(text: str, old: str, new: str, name: str) -> str:
+        if old not in text:
+            raise RuntimeError(f"Required patch did not match: {name}")
+        return text.replace(old, new, 1)
+
     old_root = ' const string Root="/opt/usr/apps/com.samsung.tv.bixby-promotion/res/quiet-home/";'
     new_root = """ static string ResolveRoot(){
   try{
@@ -284,9 +289,11 @@ def main():
  Color accent{get{return darkMode?new Color(0.376f,0.647f,0.980f,1):new Color(0.24f,0.29f,0.72f,1);}}"""
     src = src.replace(old_colors, new_colors)
 
-    src = src.replace(
+    src = replace_required(
+        src,
         "int page, selected, area=1, lastSource=14;",
-        "int page, selected, area=1, lastSource=16, currentVoice=-1, currentSpeaker=-1;\n bool isPaused=false;\n long openedAt=0;\n Tizen.NUI.Timer idleTimer;",
+        'int page, selected, area=1, lastSource=16, currentVoice=-1, currentSpeaker=-1;\n bool isPaused=false;\n long openedAt=0;\n string prevApp="org.tizen.tv-viewer";\n Tizen.NUI.Timer idleTimer;\n System.Threading.Timer switchTimer;',
+        "QuietHome state fields",
     )
     src = src.replace(
         '[DllImport("libvconf.so.0")] static extern int vconf_get_int(string key,out int value);',
@@ -451,11 +458,6 @@ def main():
         'for(int i=0;i<3;i++){tabs[i].TextColor=i==page?ink:muted;tabs[i].FontFamily="Quiet Inter "+(i==page?"Semibold":"Medium");tabs[i].BackgroundColor=area==0&&i==page?new Color(1,1,1,.7f):new Color(0,0,0,0);tabs[i].CornerRadius=new Vector4(34,34,34,34);}',
         'for(int i=0;i<3;i++){bool tf=area==0&&i==page;tabs[i].TextColor=tf?white:(i==page?ink:muted);tabs[i].FontFamily="Quiet Inter "+(i==page?"Semibold":"Medium");tabs[i].BackgroundColor=tf?accent:(i==page?(darkMode?new Color(1,1,1,.10f):new Color(0,0,0,.06f)):new Color(0,0,0,0));}',
     )
-    def replace_required(text: str, old: str, new: str, name: str) -> str:
-        if old not in text:
-            raise RuntimeError(f"Required patch did not match: {name}")
-        return text.replace(old, new, 1)
-
     src = replace_required(
         src,
         '   if(s.FocusRing!=null)s.FocusRing.Opacity=f?1:0;\n   if(s.Label!=null&&page!=2)s.Label.FontFamily="Quiet Inter "+(f?"Semibold":"Medium");',
@@ -619,13 +621,19 @@ def main():
         'else if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit")SelectSource(lastSource);',
         'else if(k=="XF86Back"||k=="Back"||k=="Escape"||k=="XF86Exit")CloseLauncher();',
     )
-    src = src.replace(
+    src = replace_required(
+        src,
         'void SelectSource(int source){int r=connect_source(source);if(r<0){ShowError("Input could not be switched. Open Advanced settings to check the connection.");WriteState("source_failed:"+r);return;}lastSource=source;Launch("org.tizen.tv-viewer");}',
         'void StopIdleTimer(){if(idleTimer!=null)idleTimer.Stop();}\n'
         ' void ResetIdleTimer(){if(idleTimer!=null){idleTimer.Stop();if(!isPaused&&page==0)idleTimer.Start();}}\n'
-        ' bool CheckExternalCommand(){const string cf="/home/owner/share/tmp/sdk_tools/quiet-home-cmd.txt";try{if(File.Exists(cf)){string cmd=File.ReadAllText(cf).Trim();try{File.Delete(cf);}catch{}if(cmd.StartsWith("hdmi:")){SelectSource(int.Parse(cmd.Substring(5)));return true;}}}catch{}return false;}\n'
-        ' void CloseLauncher(){isPaused=true;StopIdleTimer();int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur>=13&&cur<=16){lastSource=cur;WriteState("close_to_current_source:"+cur);Launch("org.tizen.tv-viewer");return;}SelectSource(lastSource);}\n'
-        ' void SelectSource(int source){int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur==source){lastSource=source;isPaused=true;StopIdleTimer();WriteState("already_on_source:"+source);Launch("org.tizen.tv-viewer");return;}lastSource=source;isPaused=true;StopIdleTimer();Launch("org.tizen.tv-viewer");int r=-1;try{r=connect_source(source);}catch(Exception ex){ShowError("HDMI switch error: "+ex.Message);WriteState("source_ex:"+ex.GetType().Name);return;}if(r<0){ShowError("Input could not be switched ("+r+").");WriteState("source_failed:"+r);return;}WriteState("switched_source:"+source);}',
+        ' void StopSwitchTimer(){if(switchTimer!=null){try{switchTimer.Dispose();}catch{}switchTimer=null;}}\n'
+        ' void LowerLauncher(){isPaused=true;StopIdleTimer();try{Tizen.NUI.Window.Instance.Lower();}catch{}}\n'
+        ' void RaiseLauncher(){try{Tizen.NUI.Window.Instance.Show();}catch{}try{Tizen.NUI.Window.Instance.Raise();}catch{}}\n'
+        ' bool CheckExternalCommand(){const string cf="/home/owner/share/tmp/sdk_tools/quiet-home-cmd.txt";try{if(File.Exists(cf)){string cmd=File.ReadAllText(cf).Trim();try{File.Delete(cf);}catch{}if(cmd.StartsWith("hdmi:")){SelectSource(int.Parse(cmd.Substring(5)),true);return true;}}}catch{}return false;}\n'
+        ' void CloseLauncher(){StopSwitchTimer();LowerLauncher();int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}if(cur>=13&&cur<=16)lastSource=cur;WriteState("close_lower:"+cur+":"+prevApp);if(!string.IsNullOrEmpty(prevApp)&&prevApp!="org.quiettizen.home"&&prevApp!="org.tizen.tv-viewer"){Launch(prevApp);}}\n'
+        ' void DoConnectSource(int source){int r=-1;try{r=connect_source(source);}catch(Exception ex){WriteState("source_ex:"+ex.GetType().Name);return;}if(r<0){WriteState("source_failed:"+source+":"+r);return;}WriteState("switched_source:"+source);}\n'
+        ' void SelectSource(int source,bool forceSwitch=false){StopSwitchTimer();int cur=-1;try{if(vconf_get_int("memory/system/source_type",out cur)!=0)cur=-1;}catch{cur=-1;}lastSource=source;LowerLauncher();if(!forceSwitch&&cur==source){if(string.IsNullOrEmpty(prevApp)||prevApp=="org.tizen.tv-viewer"||prevApp=="org.quiettizen.home"){WriteState("already_on_source_lower:"+source);return;}WriteState("already_on_source_tv:"+source+":"+prevApp);Launch("org.tizen.tv-viewer");return;}WriteState("switching_source:"+cur+"->"+source);Launch("org.tizen.tv-viewer");switchTimer=new System.Threading.Timer(_=>{StopSwitchTimer();DoConnectSource(source);},null,120,System.Threading.Timeout.Infinite);}',
+        "CloseLauncher() & SelectSource() window-lower + deferred switch",
     )
     src = replace_required(
         src,
@@ -663,13 +671,21 @@ def main():
         'if(e.Key==null||e.Key.State!=Key.StateType.Down)return;string k=e.Key.KeyPressedName;ResetIdleTimer();',
         "OnKey() reset 30s idle timer on activity",
     )
-    src = src.replace(
+    src = replace_required(
+        src,
         'protected override void OnAppControlReceived(AppControlReceivedEventArgs e){base.OnAppControlReceived(e);string requested; if(e.ReceivedAppControl.ExtraData.TryGet("quiet_page",out requested)&&requested=="settings")OpenSettings("settings_request");else if(requested=="apps"){page=1;area=1;selected=0;BuildPage();}else Home("home_request");}',
-        'protected override void OnAppControlReceived(AppControlReceivedEventArgs e){base.OnAppControlReceived(e);if(CheckExternalCommand())return;string requested;bool hasPage=e.ReceivedAppControl.ExtraData.TryGet("quiet_page",out requested);if(hasPage&&requested=="settings"){isPaused=false;openedAt=(long)Environment.TickCount;OpenSettings("settings_request");}else if(hasPage&&requested=="apps"){isPaused=false;openedAt=(long)Environment.TickCount;page=1;area=1;selected=0;BuildPage();}else{if(!isPaused&&((long)Environment.TickCount-openedAt)>500){WriteState("home_toggle_close");CloseLauncher();return;}isPaused=false;openedAt=(long)Environment.TickCount;Home("home_request");}}',
+        'protected override void OnAppControlReceived(AppControlReceivedEventArgs e){base.OnAppControlReceived(e);string pa;if(e.ReceivedAppControl.ExtraData.TryGet("__TVCONTEXT_PREV_APP__",out pa)&&!string.IsNullOrEmpty(pa)&&pa!="org.quiettizen.home")prevApp=pa;if(CheckExternalCommand())return;string hdmiReq;if(e.ReceivedAppControl.ExtraData.TryGet("quiet_hdmi",out hdmiReq)){int targetSrc;if(int.TryParse(hdmiReq,out targetSrc)&&targetSrc>=13&&targetSrc<=16){WriteState("hotkey_hdmi:"+targetSrc+":"+prevApp);SelectSource(targetSrc);return;}}string requested;bool hasPage=e.ReceivedAppControl.ExtraData.TryGet("quiet_page",out requested);if(hasPage&&requested=="settings"){isPaused=false;openedAt=(long)Environment.TickCount;RaiseLauncher();OpenSettings("settings_request");}else if(hasPage&&requested=="apps"){isPaused=false;openedAt=(long)Environment.TickCount;RaiseLauncher();page=1;area=1;selected=0;BuildPage();}else{if(!isPaused&&((long)Environment.TickCount-openedAt)>400){WriteState("home_toggle_close");CloseLauncher();return;}isPaused=false;openedAt=(long)Environment.TickCount;RaiseLauncher();Home("home_request");}}',
+        "OnAppControlReceived() direct HDMI hotkeys + Home toggle",
     )
-    src = src.replace(
+    src = replace_required(
+        src,
         'if(k=="XF86Home"){Home("home_key");return;}',
-        'if(k=="XF86DiscretHDMI4"){SelectSource(16);return;}\n    if(k=="XF86Home"){if(CheckExternalCommand())return;if(((long)Environment.TickCount-openedAt)>500){WriteState("home_key_close");CloseLauncher();return;}Home("home_key");return;}',
+        'if(k=="XF86KeyTVPlus"||k=="XF86DiscretHDMI1"){SelectSource(13);return;}\n'
+        '    if(k=="XF86Amazon"||k=="XF86DiscretHDMI2"){SelectSource(14);return;}\n'
+        '    if(k=="XF86DiscretHDMI3"){SelectSource(15);return;}\n'
+        '    if(k=="XF86Netflix"||k=="XF86DiscretHDMI4"){SelectSource(16);return;}\n'
+        '    if(k=="XF86Home"){if(CheckExternalCommand())return;if(isPaused){isPaused=false;openedAt=(long)Environment.TickCount;RaiseLauncher();Home("home_key_reopen");return;}if(((long)Environment.TickCount-openedAt)>400){WriteState("home_key_close");CloseLauncher();return;}Home("home_key");return;}',
+        "OnKey() remapped streaming buttons + Home toggle",
     )
 
     old_launch_method = """ void Launch(string id,string menuItem=null)
